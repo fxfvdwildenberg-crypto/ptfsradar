@@ -9,8 +9,19 @@ if errorlevel 1 (
     exit /b 1
 )
 
+if not exist ".venv\Scripts\python.exe" (
+    echo Creating a local Python environment...
+    python -m venv .venv
+    if errorlevel 1 (
+        echo Could not create the virtual environment.
+        pause
+        exit /b 1
+    )
+)
+
 echo Installing or checking required Python packages...
-python -m pip install -r requirements.txt
+".venv\Scripts\python.exe" -m pip install --upgrade pip
+".venv\Scripts\python.exe" -m pip install -r requirements.txt
 if errorlevel 1 (
     echo.
     echo Package installation failed. Check your Python version and internet connection.
@@ -20,7 +31,7 @@ if errorlevel 1 (
 
 echo.
 echo Starting ATC365 PTFS Flight Tracker...
-python main.py
+".venv\Scripts\python.exe" main.py
 if errorlevel 1 (
     echo.
     echo The tracker closed with an error.
