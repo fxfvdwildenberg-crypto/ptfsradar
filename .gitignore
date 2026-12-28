@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+tracker_config.json
+latest_telemetry.json
+*.tmp
+dist/
+build/
+*.spec
