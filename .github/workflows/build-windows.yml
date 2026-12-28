@@ -5,6 +5,9 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: windows-latest
@@ -17,7 +20,34 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install dependencies
+      # Tesseract is installed only on the GitHub build runner, then copied
+      # into the EXE. End users do not install Python or Tesseract.
+      - name: Install Tesseract for packaging
+        shell: pwsh
+        run: choco install tesseract --version=5.5.3.20260724 --yes --no-progress
+
+      - name: Bundle the OCR runtime
+        shell: pwsh
+        run: |
+          $source = "C:\Program Files\Tesseract-OCR"
+          if (-not (Test-Path (Join-Path $source "tesseract.exe"))) {
+            $found = Get-ChildItem -Path "C:\Program Files", "C:\Program Files (x86)" -Filter "tesseract.exe" -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $found) { throw "Tesseract was installed but tesseract.exe could not be found." }
+            $source = $found.DirectoryName
+          }
+
+          $target = "vendor\tesseract"
+          New-Item -ItemType Directory -Force -Path "$target\tessdata" | Out-Null
+          Copy-Item (Join-Path $source "tesseract.exe") $target
+          $dlls = Get-ChildItem -Path $source -Filter "*.dll" -File
+          if (-not $dlls) { throw "Tesseract runtime DLLs were not found in $source." }
+          Copy-Item $dlls.FullName $target
+          Copy-Item (Join-Path $source "tessdata\eng.traineddata") "$target\tessdata"
+          if (-not (Test-Path "$target\tessdata\eng.traineddata")) { throw "English OCR data was not bundled." }
+          & "$target\tesseract.exe" --tessdata-dir "$target\tessdata" --version
+          if ($LASTEXITCODE -ne 0) { throw "The staged Tesseract executable failed its version check." }
+
+      - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
@@ -26,13 +56,35 @@ jobs:
       - name: Check Python syntax
         run: python -m compileall -q main.py
 
-      - name: Package application
+      - name: Package self-contained application
         run: |
-          pyinstaller --noconfirm --clean --windowed --onefile --name ATC365-PTFS-Tracker --collect-all cv2 --collect-all PySide6 main.py
+          pyinstaller --noconfirm --clean --windowed --onefile --name ATC365-PTFS-Tracker --collect-all cv2 --collect-all PySide6 --add-data "vendor/tesseract;tesseract" main.py
 
-      - name: Upload Windows executable
+      - name: Verify EXE exists
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "dist\ATC365-PTFS-Tracker.exe")) { throw "The standalone EXE was not created." }
+
+      - name: Upload Windows executable artifact
         uses: actions/upload-artifact@v4
         with:
           name: ATC365-PTFS-Tracker-Windows
           path: dist/ATC365-PTFS-Tracker.exe
           if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish latest PC beta download
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: pc-beta
+          name: ATC365 PTFS Flight Tracker — PC Beta
+          body: |
+            Standalone Windows build of the ATC365 PTFS Flight Tracker.
+
+            No Python or separate Tesseract installation is required. Download ATC365-PTFS-Tracker.exe and open it.
+          files: dist/ATC365-PTFS-Tracker.exe
+          prerelease: true
+          make_latest: false
+          overwrite_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
