@@ -22,9 +22,22 @@ from PySide6.QtWidgets import (
     QWidget
 )
 
-APP_DIR = Path(__file__).resolve().parent
-CONFIG_PATH = APP_DIR / "tracker_config.json"
-OUTPUT_PATH = APP_DIR / "latest_telemetry.json"
+# A frozen EXE stores its bundled resources in PyInstaller's temporary folder.
+# User settings and telemetry must instead live in a persistent user-writable folder.
+IS_FROZEN = bool(getattr(sys, "frozen", False))
+if IS_FROZEN:
+    APP_DIR = Path(sys.executable).resolve().parent
+    RUNTIME_DIR = Path(getattr(sys, "_MEIPASS", APP_DIR))
+    DATA_HOME = Path(os.environ.get("LOCALAPPDATA", str(Path.home())))
+    DATA_DIR = DATA_HOME / "ATC365" / "PTFS Flight Tracker"
+else:
+    APP_DIR = Path(__file__).resolve().parent
+    RUNTIME_DIR = APP_DIR
+    DATA_DIR = APP_DIR
+
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+CONFIG_PATH = DATA_DIR / "tracker_config.json"
+OUTPUT_PATH = DATA_DIR / "latest_telemetry.json"
 
 REGION_LABELS = {
     "speed": "Speed",
@@ -44,19 +57,27 @@ DEFAULT_CONFIG: dict[str, Any] = {
 
 
 def configure_tesseract() -> None:
-    """Use a common Windows installation path when Tesseract is not on PATH."""
-    if os.environ.get("TESSERACT_CMD"):
-        pytesseract.pytesseract.tesseract_cmd = os.environ["TESSERACT_CMD"]
+    """Prefer the OCR engine bundled inside the standalone Windows build."""
+    override = os.environ.get("TESSERACT_CMD")
+    if override and Path(override).is_file():
+        pytesseract.pytesseract.tesseract_cmd = override
         return
 
+    bundled_dir = RUNTIME_DIR / "tesseract"
+    bundled_exe = bundled_dir / "tesseract.exe"
+    if bundled_exe.is_file():
+        pytesseract.pytesseract.tesseract_cmd = str(bundled_exe)
+        # Tesseract resolves its language models from this directory's tessdata subfolder.
+        os.environ["TESSDATA_PREFIX"] = str(bundled_dir)
+        return
+
+    # Development fallback. End users of the packaged EXE do not need this.
     candidates = [
         Path(r"C:\Program Files\Tesseract-OCR\tesseract.exe"),
         Path(r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe"),
     ]
-    if not any(Path(p).exists() for p in candidates):
-        return
     for candidate in candidates:
-        if candidate.exists():
+        if candidate.is_file():
             pytesseract.pytesseract.tesseract_cmd = str(candidate)
             return
 
@@ -310,7 +331,7 @@ def run_ocr(rgb: np.ndarray, numeric: bool = False) -> tuple[str, float]:
         return text, round(confidence, 1)
     except pytesseract.TesseractNotFoundError:
         raise RuntimeError(
-            "Tesseract OCR was not found. Install Tesseract OCR or set the TESSERACT_CMD environment variable."
+            "The bundled OCR engine could not be found. Download the standalone tracker EXE again."
         )
 
 
@@ -467,7 +488,7 @@ class MainWindow(QMainWindow):
         footer.setObjectName("muted")
         footer.setWordWrap(True)
         root.addWidget(footer)
-        self.setCentralWidget(root)
+        self.setCentralWidget(root_widget)
 
         self.setStyleSheet("""
             QMainWindow, QWidget { background: #101317; color: #eef1f4; font-family: Segoe UI; }
